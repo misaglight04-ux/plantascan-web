@@ -35,7 +35,7 @@ const SCAN_STEPS = [
    - NUNCA escribas aquí una API key: este archivo es público. La key vive
      como secreto cifrado (variable de entorno) dentro del Worker. */
 const API_CONFIG = {
-  endpoint: "",
+  endpoint: "https://plantascan-proxy.plantaescaner.workers.dev/api/analyze",
 };
 
 /* ==========================================================================
