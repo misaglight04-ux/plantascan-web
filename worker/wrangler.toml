@@ -14,4 +14,4 @@ workers_dev = true
 
 # Opcional: si quieres usar otro modelo de Grok con visión, descomenta y cambia:
 # [vars]
-# GROK_MODEL = "grok-4-fast-non-reasoning"
+# GROK_MODEL = "grok-4.7"

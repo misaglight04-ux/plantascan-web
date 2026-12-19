@@ -93,8 +93,13 @@ async function analyzePlant(imageFile) {
   }
 
   // ── Modo real: envía la foto al proxy (/api/analyze) ─────────────────────
+  // Antes de subirla, se redimensiona/comprime en el navegador (máx. 1280 px
+  // y JPEG ~85 %): así las fotos de celular pesan poco y siempre van en un
+  // formato que Grok acepta (JPEG/PNG/WebP).
+  const uploadFile = await prepareImageForUpload(imageFile);
+
   const formData = new FormData();
-  formData.append("image", imageFile);
+  formData.append("image", uploadFile, uploadFile.name || "planta.jpg");
 
   // Espera mínima para que la animación de escaneo no parpadee
   const [response] = await Promise.all([
@@ -395,6 +400,63 @@ function createThumbnail(file, maxSize = 180) {
       URL.revokeObjectURL(url);
       resolve("");
     };
+    img.src = url;
+  });
+}
+
+/* Prepara la imagen para subirla al proxy: si es muy grande o no está en
+   JPEG/PNG/WebP, la redibuja en un canvas y la convierte a JPEG ligero.
+   Si algo falla, devuelve el archivo original tal cual. */
+const MAX_UPLOAD_SIDE = 1280;   // lado máximo en píxeles
+const UPLOAD_QUALITY = 0.85;    // calidad JPEG (0–1)
+
+function prepareImageForUpload(file) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+
+    img.onload = () => {
+      try {
+        const maxSide = Math.max(img.width, img.height);
+        const needsResize = maxSide > MAX_UPLOAD_SIDE;
+        const supportedType = ["image/jpeg", "image/png", "image/webp"].includes(file.type);
+        const alreadyLight = file.size <= 1.5 * 1024 * 1024 && supportedType;
+
+        if (!needsResize && alreadyLight) {
+          URL.revokeObjectURL(url);
+          resolve(file); // ya es ligera y de un formato aceptado
+          return;
+        }
+
+        const scale = Math.min(1, MAX_UPLOAD_SIDE / maxSide);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff"; // fondo blanco si la foto tiene transparencia
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(url);
+            resolve(blob || file);
+          },
+          "image/jpeg",
+          UPLOAD_QUALITY
+        );
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        resolve(file);
+      }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(file);
+    };
+
     img.src = url;
   });
 }

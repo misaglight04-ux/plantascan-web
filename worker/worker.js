@@ -6,21 +6,22 @@
  *
  * ¿Qué hace?
  *   Recibe la foto del frontend (POST /api/analyze, campo "image"), la envía a
- *   la API de Grok pidiendo un diagnóstico en JSON y devuelve ese JSON con la
- *   misma estructura que espera la app (status, species, checks, recommendations).
+ *   la API de Grok (Responses API: https://api.grok.com/v1/responses) pidiendo
+ *   un diagnóstico en JSON, y devuelve ese JSON con la misma estructura que
+ *   espera la app (status, species, checks, recommendations).
  *
  * ¿Dónde va la API key?
  *   NUNCA en este archivo ni en el repo. Se guarda como SECRETO cifrado en
  *   Cloudflare con:   npx wrangler secret put GROK_API_KEY
  *
  * Variables de entorno del Worker:
- *   GROK_API_KEY  (secreto, obligatoria) → tu key de la consola de xAI
+ *   GROK_API_KEY  (secreto, obligatoria) → tu key de la consola de xAI/Grok
  *   GROK_MODEL    (opcional)             → modelo con visión; si no se define
  *                                          se usa DEFAULT_MODEL
  *
  * Despliegue (desde la carpeta worker/):
  *   npx wrangler login
- *   npx wrangler secret put GROK_API_KEY      ← pega aquí la key NUEVA
+ *   npx wrangler secret put GROK_API_KEY      ← pega aquí la key
  *   npx wrangler deploy
  *
  * Endpoints:
@@ -29,14 +30,14 @@
  * ============================================================================
  */
 
-// Modelo de Grok con soporte de visión. Si tu cuenta usa otro, cámbialo aquí
-// o define la variable GROK_MODEL en Cloudflare (recomendado: consulta
-// https://api.x.ai/v1/models con tu key para ver los disponibles).
-const DEFAULT_MODEL = "grok-4-fast-non-reasoning";
+// Modelo de Grok con visión (docs.grok.com usa grok-4.7 en los ejemplos de
+// image understanding). Puedes cambiarlo aquí o con la variable GROK_MODEL.
+const DEFAULT_MODEL = "grok-4.7";
 
-const XAI_URL = "https://api.x.ai/v1/chat/completions";
+// Responses API (documentación actual de Grok)
+const GROK_URL = "https://api.grok.com/v1/responses";
 
-const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB (Grok acepta hasta 25 MiB)
 
 // Orígenes permitidos (el sitio de GitHub Pages y pruebas locales)
 const ALLOWED_ORIGINS = ["https://misaglight04-ux.github.io"];
@@ -126,9 +127,17 @@ export default {
       );
     }
 
+    const model = env.GROK_MODEL || DEFAULT_MODEL;
+
     try {
       // 1) Leer la imagen enviada por el frontend
-      const formData = await request.formData();
+      let formData;
+      try {
+        formData = await request.formData();
+      } catch (err) {
+        return json({ error: "La petición debe ser multipart/form-data con el campo 'image'." }, 400, corsHeaders(origin));
+      }
+
       const image = formData.get("image");
 
       if (!image || typeof image === "string") {
@@ -141,13 +150,12 @@ export default {
         return json({ error: "La imagen es demasiado grande (máximo 15 MB)." }, 413, corsHeaders(origin));
       }
 
-      // 2) Convertir la imagen a data URL base64 (formato que acepta la API)
+      // 2) Convertir la imagen a data URL base64 (formato que acepta Grok)
       const buffer = await image.arrayBuffer();
       const dataUrl = `data:${image.type};base64,${arrayBufferToBase64(buffer)}`;
 
-      // 3) Llamar a la API de Grok (xAI)
-      const model = env.GROK_MODEL || DEFAULT_MODEL;
-      const aiResponse = await fetch(XAI_URL, {
+      // 3) Llamar a la Responses API de Grok
+      const aiResponse = await fetch(GROK_URL, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -155,14 +163,13 @@ export default {
         },
         body: JSON.stringify({
           model,
-          temperature: 0.2,
-          messages: [
+          input: [
             { role: "system", content: SYSTEM_PROMPT },
             {
               role: "user",
               content: [
-                { type: "text", text: USER_PROMPT },
-                { type: "image_url", image_url: { url: dataUrl } },
+                { type: "input_image", image_url: dataUrl, detail: "high" },
+                { type: "input_text", text: USER_PROMPT },
               ],
             },
           ],
@@ -171,22 +178,30 @@ export default {
 
       if (!aiResponse.ok) {
         const errText = await aiResponse.text();
-        console.error("Error de xAI:", aiResponse.status, errText.slice(0, 500));
+        console.error("Error de Grok:", aiResponse.status, errText.slice(0, 600));
 
-        let message = "La API de Grok no pudo procesar la imagen. Inténtalo de nuevo.";
+        const detail = extractGrokError(errText).slice(0, 220);
+        let message;
+
         if (aiResponse.status === 401 || aiResponse.status === 403) {
           message = "La API key de Grok es inválida o no tiene permisos.";
         } else if (aiResponse.status === 429) {
           message = "Se alcanzó el límite de uso de la API de Grok. Intenta más tarde.";
-        } else if (aiResponse.status === 400 || aiResponse.status === 413) {
-          message = "La API de Grok rechazó la imagen (prueba con una foto más ligera).";
+        } else if (aiResponse.status === 404) {
+          message = `El modelo "${model}" no está disponible en tu cuenta. Cambia GROK_MODEL en el Worker.`;
+        } else if ([400, 413, 415, 422].includes(aiResponse.status)) {
+          message = `Grok rechazó la solicitud${detail ? `: ${detail}` : " (revisa el modelo configurado o la imagen)"}.`;
+        } else {
+          message = detail
+            ? `Error de la API de Grok: ${detail}`
+            : "La API de Grok no pudo procesar la imagen. Inténtalo de nuevo.";
         }
         return json({ error: message }, 502, corsHeaders(origin));
       }
 
       // 4) Extraer y validar el JSON que devolvió el modelo
       const aiData = await aiResponse.json();
-      const content = extractText(aiData);
+      const content = extractResponseText(aiData);
       const parsed = extractJson(content);
 
       if (!parsed) {
@@ -271,16 +286,52 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-/** Extrae el texto del mensaje del modelo (soporta string o array de partes) */
-function extractText(aiData) {
-  const content = aiData && aiData.choices && aiData.choices[0] && aiData.choices[0].message
-    ? aiData.choices[0].message.content
-    : "";
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => (typeof part === "string" ? part : part && part.text ? part.text : ""))
-      .join("");
+/**
+ * Extrae el texto de la respuesta del modelo.
+ * Soporta Responses API (output / output_text) y, por compatibilidad,
+ * el antiguo formato chat completions (choices[0].message.content).
+ */
+function extractResponseText(aiData) {
+  if (!aiData || typeof aiData !== "object") return "";
+
+  // Responses API: atajo output_text si viene incluido
+  if (typeof aiData.output_text === "string" && aiData.output_text.trim()) {
+    return aiData.output_text;
+  }
+
+  // Responses API: output[].content[].text (p. ej. type "output_text")
+  if (Array.isArray(aiData.output)) {
+    const parts = [];
+    for (const item of aiData.output) {
+      if (!item || !Array.isArray(item.content)) continue;
+      for (const part of item.content) {
+        if (typeof part === "string") parts.push(part);
+        else if (part && typeof part.text === "string") parts.push(part.text);
+      }
+    }
+    if (parts.length) return parts.join("");
+  }
+
+  // Compatibilidad con chat completions
+  const message = aiData.choices && aiData.choices[0] && aiData.choices[0].message;
+  const legacy = message ? message.content : "";
+  if (typeof legacy === "string") return legacy;
+  if (Array.isArray(legacy)) {
+    return legacy.map((part) => (typeof part === "string" ? part : (part && part.text) || "")).join("");
+  }
+  return "";
+}
+
+/** Saca el mensaje de error legible de una respuesta de error de Grok */
+function extractGrokError(errText) {
+  try {
+    const data = JSON.parse(errText);
+    if (typeof data.error === "string") return data.error;
+    if (data.error && typeof data.error.message === "string") return data.error.message;
+    if (typeof data.message === "string") return data.message;
+    if (typeof data.detail === "string") return data.detail;
+  } catch (err) {
+    // No era JSON
   }
   return "";
 }
