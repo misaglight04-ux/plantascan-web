@@ -1,8 +1,8 @@
-# Configuración de Cloudflare Workers para el proxy de PlantaScan
+# Configuración de Cloudflare Workers para el proxy de PlantaScan (DeepSeek)
 #
 # Despliegue (desde esta carpeta, en la terminal):
 #   npx wrangler login
-#   npx wrangler secret put GROK_API_KEY     ← pega tu key NUEVA de xAI
+#   npx wrangler secret put DEEPSEEK_API_KEY   ← pega tu key de platform.deepseek.com
 #   npx wrangler deploy
 #
 # La API key NUNCA va en este archivo ni en el repositorio.
@@ -12,6 +12,6 @@ main = "worker.js"
 compatibility_date = "2025-01-01"
 workers_dev = true
 
-# Opcional: si quieres usar otro modelo de Grok con visión, descomenta y cambia:
+# Opcional: si quieres usar otro modelo de DeepSeek, descomenta y cambia:
 # [vars]
-# GROK_MODEL = "grok-4.7"
+# DEEPSEEK_MODEL = "deepseek-flash"

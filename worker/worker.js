@@ -1,28 +1,34 @@
 /**
  * ============================================================================
- * PlantaScan — Proxy seguro para la API de Grok (xAI)
+ * PlantaScan — Proxy seguro para la API de DeepSeek (con visión)
  * Cloudflare Worker · JavaScript puro, sin dependencias
  * ============================================================================
  *
  * ¿Qué hace?
  *   Recibe la foto del frontend (POST /api/analyze, campo "image"), la envía a
- *   la API de Grok (Responses API: https://api.grok.com/v1/responses) pidiendo
- *   un diagnóstico en JSON, y devuelve ese JSON con la misma estructura que
+ *   DeepSeek (modelo "deepseek-flash", con visión nativa) pidiendo un
+ *   diagnóstico en JSON, y devuelve ese JSON con la misma estructura que
  *   espera la app (status, species, checks, recommendations).
  *
  * ¿Dónde va la API key?
  *   NUNCA en este archivo ni en el repo. Se guarda como SECRETO cifrado en
- *   Cloudflare con:   npx wrangler secret put GROK_API_KEY
+ *   Cloudflare con:   npx wrangler secret put DEEPSEEK_API_KEY
  *
  * Variables de entorno del Worker:
- *   GROK_API_KEY  (secreto, obligatoria) → tu key de la consola de xAI/Grok
- *   GROK_MODEL    (opcional)             → modelo con visión; si no se define
- *                                          se usa DEFAULT_MODEL
+ *   DEEPSEEK_API_KEY  (secreto, obligatoria) → key de platform.deepseek.com
+ *   DEEPSEEK_MODEL    (opcional)             → por defecto DEFAULT_MODEL
  *
  * Despliegue (desde la carpeta worker/):
  *   npx wrangler login
- *   npx wrangler secret put GROK_API_KEY      ← pega aquí la key
+ *   npx wrangler secret put DEEPSEEK_API_KEY   ← pega aquí tu key
  *   npx wrangler deploy
+ *
+ * Ahorro de tokens (por eso es barato):
+ *   - DeepSeek reescala cada imagen a ~1300×1300 px totales y la limita a
+ *     ~1024 tokens de entrada, así que enviar fotos grandes no cuesta más.
+ *   - El prompt es corto (~150 tokens) y se pide un JSON breve.
+ *   - max_tokens = 800 limita la salida.
+ *   - El frontend ya redimensiona la foto a máx. 1024 px antes de subirla.
  *
  * Endpoints:
  *   GET  /            → health check
@@ -30,14 +36,13 @@
  * ============================================================================
  */
 
-// Modelo de Grok con visión (docs.grok.com usa grok-4.7 en los ejemplos de
-// image understanding). Puedes cambiarlo aquí o con la variable GROK_MODEL.
-const DEFAULT_MODEL = "grok-4.7";
+// Modelo de DeepSeek con visión (docs: api-docs.deepseek.com/guides/vision)
+const DEFAULT_MODEL = "deepseek-flash";
 
-// Responses API (documentación actual de Grok)
-const GROK_URL = "https://api.grok.com/v1/responses";
+const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
 
-const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB (Grok acepta hasta 25 MiB)
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB (DeepSeek acepta hasta 32 MiB)
+const MAX_OUTPUT_TOKENS = 800;             // tope de tokens de salida (ahorro)
 
 // Orígenes permitidos (el sitio de GitHub Pages y pruebas locales)
 const ALLOWED_ORIGINS = ["https://misaglight04-ux.github.io"];
@@ -48,34 +53,13 @@ const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;  // ...cada 10 minutos
 const rateBuckets = new Map();
 
 /* ---------------------------------------------------------------------------
-   Prompt para el modelo
+   Prompt compacto (pocos tokens) para el modelo
 --------------------------------------------------------------------------- */
-const SYSTEM_PROMPT = `Eres un fitopatólogo botánico experto. Analizas fotos de plantas y respondes SIEMPRE con un objeto JSON válido, sin markdown ni texto adicional, con esta estructura exacta:
+const SYSTEM_PROMPT = `Eres fitopatólogo experto. Analiza la foto de la planta y responde SOLO con este JSON válido (en español, sin markdown):
+{"status":"healthy|attention|critical","summary":"máx 120 caracteres","species":{"name":"nombre científico","commonName":"nombre común","confidence":0.0},"checks":{"leaves":{"state":"good|warn|bad","text":"máx 90 caracteres"},"hydration":{"state":"good|warn|bad","text":"máx 90 caracteres"},"light":{"state":"good|warn|bad","text":"máx 90 caracteres"},"pests":{"state":"good|warn|bad","text":"máx 90 caracteres"}},"recommendations":["3 pasos concretos, máx 100 caracteres cada uno"]}
+Reglas: healthy=sin problemas; attention=señales leves o moderadas; critical=daño grave. good=sin problema; warn=revisar; bad=problema serio. confidence entre 0 y 1. Si la foto no muestra bien la planta, usa status "attention" y dilo en summary. Responde solo el JSON.`;
 
-{
-  "status": "healthy" | "attention" | "critical",
-  "summary": "frase corta en español (máx. 140 caracteres) sobre el estado general",
-  "species": { "name": "nombre científico probable", "commonName": "nombre común en español", "confidence": 0.0 },
-  "checks": {
-    "leaves":    { "state": "good" | "warn" | "bad", "text": "observación breve sobre las hojas" },
-    "hydration": { "state": "good" | "warn" | "bad", "text": "observación breve sobre el riego/hidratación" },
-    "light":     { "state": "good" | "warn" | "bad", "text": "observación breve sobre la luz" },
-    "pests":     { "state": "good" | "warn" | "bad", "text": "observación breve sobre plagas o enfermedades" }
-  },
-  "recommendations": ["paso 1", "paso 2", "paso 3"]
-}
-
-Reglas:
-- Responde todo en español.
-- "healthy": sin problemas graves; "attention": señales leves o moderadas; "critical": daño importante o riesgo de muerte.
-- En cada check: "good" = sin problema, "warn" = requiere atención, "bad" = problema serio.
-- "confidence" es un número entre 0 y 1 según tu certeza sobre la especie.
-- "recommendations": entre 3 y 5 pasos concretos y accionables.
-- Si la foto no muestra claramente una planta o está borrosa, usa status "attention", dilo en summary y aun así devuelve el JSON completo.
-- No inventes certezas ni datos que no puedas ver en la imagen.
-- Devuelve SOLO el objeto JSON: sin \`\`\`json, sin explicaciones.`;
-
-const USER_PROMPT = "Analiza la planta de esta imagen y devuelve únicamente el objeto JSON indicado.";
+const USER_PROMPT = "Analiza esta planta.";
 
 /* ---------------------------------------------------------------------------
    Handler principal del Worker
@@ -92,7 +76,7 @@ export default {
 
     // Health check
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ ok: true, service: "plantascan-proxy" }, 200, corsHeaders(origin));
+      return json({ ok: true, service: "plantascan-proxy", provider: "deepseek" }, 200, corsHeaders(origin));
     }
 
     if (url.pathname !== "/api/analyze") {
@@ -119,15 +103,15 @@ export default {
     }
 
     // La key debe estar configurada como secreto del Worker
-    if (!env.GROK_API_KEY) {
+    if (!env.DEEPSEEK_API_KEY) {
       return json(
-        { error: "El proxy no tiene configurada la clave GROK_API_KEY." },
+        { error: "El proxy no tiene configurada la clave DEEPSEEK_API_KEY." },
         500,
         corsHeaders(origin)
       );
     }
 
-    const model = env.GROK_MODEL || DEFAULT_MODEL;
+    const model = env.DEEPSEEK_MODEL || DEFAULT_MODEL;
 
     try {
       // 1) Leer la imagen enviada por el frontend
@@ -150,26 +134,28 @@ export default {
         return json({ error: "La imagen es demasiado grande (máximo 15 MB)." }, 413, corsHeaders(origin));
       }
 
-      // 2) Convertir la imagen a data URL base64 (formato que acepta Grok)
+      // 2) Convertir la imagen a data URL base64 (formato que acepta DeepSeek)
       const buffer = await image.arrayBuffer();
       const dataUrl = `data:${image.type};base64,${arrayBufferToBase64(buffer)}`;
 
-      // 3) Llamar a la Responses API de Grok
-      const aiResponse = await fetch(GROK_URL, {
+      // 3) Llamar a la API de DeepSeek (Chat Completions, compatible OpenAI)
+      const aiResponse = await fetch(DEEPSEEK_URL, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${env.GROK_API_KEY}`,
+          Authorization: `Bearer ${env.DEEPSEEK_API_KEY}`,
         },
         body: JSON.stringify({
           model,
-          input: [
+          temperature: 0.2,
+          max_tokens: MAX_OUTPUT_TOKENS,
+          messages: [
             { role: "system", content: SYSTEM_PROMPT },
             {
               role: "user",
               content: [
-                { type: "input_image", image_url: dataUrl, detail: "high" },
-                { type: "input_text", text: USER_PROMPT },
+                { type: "text", text: USER_PROMPT },
+                { type: "image_url", image_url: { url: dataUrl, detail: "high" } },
               ],
             },
           ],
@@ -178,23 +164,25 @@ export default {
 
       if (!aiResponse.ok) {
         const errText = await aiResponse.text();
-        console.error("Error de Grok:", aiResponse.status, errText.slice(0, 600));
+        console.error("Error de DeepSeek:", aiResponse.status, errText.slice(0, 600));
 
-        const detail = extractGrokError(errText).slice(0, 220);
+        const detail = extractApiError(errText).slice(0, 220);
         let message;
 
         if (aiResponse.status === 401 || aiResponse.status === 403) {
-          message = "La API key de Grok es inválida o no tiene permisos.";
+          message = "La API key de DeepSeek es inválida o no tiene permisos.";
+        } else if (aiResponse.status === 402) {
+          message = "Tu cuenta de DeepSeek no tiene saldo suficiente. Recarga en platform.deepseek.com.";
         } else if (aiResponse.status === 429) {
-          message = "Se alcanzó el límite de uso de la API de Grok. Intenta más tarde.";
+          message = "Se alcanzó el límite de uso de DeepSeek. Intenta más tarde.";
         } else if (aiResponse.status === 404) {
-          message = `El modelo "${model}" no está disponible en tu cuenta. Cambia GROK_MODEL en el Worker.`;
+          message = `El modelo "${model}" no está disponible en tu cuenta. Cambia DEEPSEEK_MODEL en el Worker.`;
         } else if ([400, 413, 415, 422].includes(aiResponse.status)) {
-          message = `Grok rechazó la solicitud${detail ? `: ${detail}` : " (revisa el modelo configurado o la imagen)"}.`;
+          message = `DeepSeek rechazó la solicitud${detail ? `: ${detail}` : " (revisa el modelo configurado o la imagen)"}.`;
         } else {
           message = detail
-            ? `Error de la API de Grok: ${detail}`
-            : "La API de Grok no pudo procesar la imagen. Inténtalo de nuevo.";
+            ? `Error de la API de DeepSeek: ${detail}`
+            : "La API de DeepSeek no pudo procesar la imagen. Inténtalo de nuevo.";
         }
         return json({ error: message }, 502, corsHeaders(origin));
       }
@@ -288,18 +276,25 @@ function arrayBufferToBase64(buffer) {
 
 /**
  * Extrae el texto de la respuesta del modelo.
- * Soporta Responses API (output / output_text) y, por compatibilidad,
- * el antiguo formato chat completions (choices[0].message.content).
+ * Soporta Chat Completions (choices[0].message.content), que es lo que usa
+ * DeepSeek, y también el formato Responses API por si se cambia de proveedor.
  */
 function extractResponseText(aiData) {
   if (!aiData || typeof aiData !== "object") return "";
 
-  // Responses API: atajo output_text si viene incluido
+  // Chat Completions
+  const message = aiData.choices && aiData.choices[0] && aiData.choices[0].message;
+  const legacy = message ? message.content : "";
+  if (typeof legacy === "string" && legacy.trim()) return legacy;
+  if (Array.isArray(legacy)) {
+    const joined = legacy.map((part) => (typeof part === "string" ? part : (part && part.text) || "")).join("");
+    if (joined.trim()) return joined;
+  }
+
+  // Responses API (por compatibilidad)
   if (typeof aiData.output_text === "string" && aiData.output_text.trim()) {
     return aiData.output_text;
   }
-
-  // Responses API: output[].content[].text (p. ej. type "output_text")
   if (Array.isArray(aiData.output)) {
     const parts = [];
     for (const item of aiData.output) {
@@ -311,19 +306,11 @@ function extractResponseText(aiData) {
     }
     if (parts.length) return parts.join("");
   }
-
-  // Compatibilidad con chat completions
-  const message = aiData.choices && aiData.choices[0] && aiData.choices[0].message;
-  const legacy = message ? message.content : "";
-  if (typeof legacy === "string") return legacy;
-  if (Array.isArray(legacy)) {
-    return legacy.map((part) => (typeof part === "string" ? part : (part && part.text) || "")).join("");
-  }
   return "";
 }
 
-/** Saca el mensaje de error legible de una respuesta de error de Grok */
-function extractGrokError(errText) {
+/** Saca el mensaje de error legible de una respuesta de error de la API */
+function extractApiError(errText) {
   try {
     const data = JSON.parse(errText);
     if (typeof data.error === "string") return data.error;
@@ -376,7 +363,7 @@ function normalizeResult(raw) {
   let recommendations = Array.isArray(raw.recommendations)
     ? raw.recommendations
         .filter((item) => typeof item === "string" && item.trim())
-        .slice(0, 6)
+        .slice(0, 5)
         .map((item) => item.trim().slice(0, 300))
     : [];
   if (!recommendations.length) {

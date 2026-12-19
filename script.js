@@ -28,7 +28,7 @@ const SCAN_STEPS = [
   "Buscando plagas…",
 ];
 
-/* Proxy seguro para el análisis real con Grok (xAI):
+/* Proxy seguro para el análisis real con IA (DeepSeek):
    - endpoint: ""  → usa el diagnóstico simulado (mock).
    - Cuando despliegues el Cloudflare Worker de la carpeta worker/, pega aquí
      su URL, por ejemplo: "https://plantascan-proxy.TU-SUBDOMINIO.workers.dev/api/analyze"
@@ -65,18 +65,18 @@ const API_CONFIG = {
  *   }
  *
  * ────────────────────────────────────────────────────────────────────────────
- * 🔌 ARQUITECTURA SEGURA (frontend → proxy → Grok)
+ * 🔌 ARQUITECTURA SEGURA (frontend → proxy → DeepSeek)
  * ────────────────────────────────────────────────────────────────────────────
  * Este archivo es público (GitHub Pages), así que NUNCA debe contener una
  * API key. El flujo con IA real es:
  *
  *   Navegador ──POST "image"──▶ Cloudflare Worker (worker/worker.js)
- *                                     │  guarda GROK_API_KEY como SECRETO
+ *                                     │  guarda DEEPSEEK_API_KEY como SECRETO
  *                                     ▼
- *                              API de Grok (xAI)
+ *                              API de DeepSeek (deepseek-flash con visión)
  *
  * 1) Despliega el Worker de la carpeta worker/ y configura el secreto
- *    GROK_API_KEY en Cloudflare (instrucciones en worker/worker.js).
+ *    DEEPSEEK_API_KEY en Cloudflare (instrucciones en worker/worker.js).
  * 2) Pega la URL del Worker en API_CONFIG.endpoint (al inicio del archivo).
  * 3) Mientras endpoint esté vacío, la app usa el diagnóstico simulado (mock).
  *
@@ -93,9 +93,9 @@ async function analyzePlant(imageFile) {
   }
 
   // ── Modo real: envía la foto al proxy (/api/analyze) ─────────────────────
-  // Antes de subirla, se redimensiona/comprime en el navegador (máx. 1280 px
-  // y JPEG ~85 %): así las fotos de celular pesan poco y siempre van en un
-  // formato que Grok acepta (JPEG/PNG/WebP).
+  // Antes de subirla, se redimensiona/comprime en el navegador (máx. 1024 px
+  // y JPEG ~82 %): así las fotos de celular pesan poco y siempre van en un
+  // formato que DeepSeek acepta (JPEG/PNG/WebP).
   const uploadFile = await prepareImageForUpload(imageFile);
 
   const formData = new FormData();
@@ -407,8 +407,8 @@ function createThumbnail(file, maxSize = 180) {
 /* Prepara la imagen para subirla al proxy: si es muy grande o no está en
    JPEG/PNG/WebP, la redibuja en un canvas y la convierte a JPEG ligero.
    Si algo falla, devuelve el archivo original tal cual. */
-const MAX_UPLOAD_SIDE = 1280;   // lado máximo en píxeles
-const UPLOAD_QUALITY = 0.85;    // calidad JPEG (0–1)
+const MAX_UPLOAD_SIDE = 1024;   // lado máximo en píxeles
+const UPLOAD_QUALITY = 0.82;    // calidad JPEG (0–1)
 
 function prepareImageForUpload(file) {
   return new Promise((resolve) => {
@@ -677,7 +677,7 @@ function renderResult(result) {
 
   const disclaimer = result.isMock
     ? "// resultado de demostración (mock) · aún sin IA real conectada"
-    : "// diagnóstico asistido por IA (Grok) · puede equivocarse; ante dudas consulta a un especialista";
+    : "// diagnóstico asistido por IA (DeepSeek) · puede equivocarse; ante dudas consulta a un especialista";
 
   // Diagnóstico: hojas, hidratación, luz y plagas
   const checksHTML = CHECK_META.map(({ key, label, icon }) => {
