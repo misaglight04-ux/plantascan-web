@@ -1,0 +1,32 @@
+# ===== Secretos y configuración local =====
+.env
+.env.*
+*.env
+!.env.example
+*.pem
+*.key
+*.p12
+secrets.json
+credentials.json
+
+# ===== Prompts / notas de despliegue y temporales =====
+prompt.txt
+prompt*.txt
+deploy.txt
+*.tmp
+*.temp
+*.log
+*.bak
+*~
+
+# ===== Sistema operativo / editores =====
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# ===== Dependencias / builds (por si el proyecto crece) =====
+node_modules/
+dist/
+build/

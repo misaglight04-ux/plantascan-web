@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>PlantaScan — Diagnóstico de plantas por foto</title>
+  <meta name="description" content="PlantaScan: toma una foto de tu planta y recibe un diagnóstico rápido con recomendaciones de cuidado paso a paso." />
+  <meta name="theme-color" content="#040a08" />
+
+  <!-- Favicon embebido (sin archivos extra) -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%23040a08'/%3E%3Ctext x='50' y='70' font-size='56' text-anchor='middle'%3E%F0%9F%8C%BF%3C/text%3E%3C/svg%3E" />
+
+  <!-- Tipografías (opcionales): Space Grotesk para títulos, Inter para texto.
+       Si no hay conexión, styles.css usa las fuentes del sistema. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- ===================== HEADER ===================== -->
+  <header class="app-header">
+    <div class="header__inner">
+      <a class="brand" href="#" aria-label="PlantaScan — inicio">
+        <span class="brand__logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 19c0-8 5-13 14-14 0 9-5 14-13 14Z" />
+            <path d="M5 19c2.5-5.5 6-8.5 10-10.5" />
+          </svg>
+        </span>
+        <span class="brand__name">Planta<span>Scan</span></span>
+      </a>
+      <span class="header__badge">MVP demo</span>
+    </div>
+  </header>
+
+  <main class="app">
+
+    <!-- ===================== 1. ESCÁNER ===================== -->
+    <section class="card scanner" id="scanner" aria-labelledby="scanner-title">
+      <div class="card__head">
+        <p class="eyebrow">// escáner botánico</p>
+        <h1 class="card__title" id="scanner-title">Escanea tu planta</h1>
+        <p class="card__sub">
+          Toma una foto de una hoja o de la planta completa, con buena luz y enfoque.
+          La analizamos en segundos.
+        </p>
+      </div>
+
+      <!-- ---------- Estado A: zona de captura / carga ---------- -->
+      <div class="dropzone" id="dropzone" role="button" tabindex="0"
+           aria-label="Tomar foto o subir una imagen de la planta">
+        <span class="dropzone__icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 9a2 2 0 0 1 2-2h2l1.4-2.5h7.2L17 7h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9Z" />
+            <circle cx="12" cy="13.2" r="3.6" />
+          </svg>
+        </span>
+        <p class="dropzone__title">Toma una foto o sube una imagen</p>
+        <p class="dropzone__hint">
+          En el celular se abre la cámara trasera · en PC puedes arrastrar y soltar
+        </p>
+        <span class="btn btn--primary dropzone__btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 9a2 2 0 0 1 2-2h2l1.4-2.5h7.2L17 7h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9Z" />
+            <circle cx="12" cy="13.2" r="3.6" />
+          </svg>
+          Tomar foto / Subir imagen
+        </span>
+      </div>
+
+      <button class="link-btn" type="button" id="gallery-btn">
+        ¿Ya tienes una foto? Elige de tu galería
+      </button>
+
+      <!-- Inputs reales (ocultos). El primero abre la cámara trasera en móvil. -->
+      <input type="file" id="camera-input" accept="image/*" capture="environment" hidden />
+      <input type="file" id="gallery-input" accept="image/*" hidden />
+
+      <p class="form-error" id="scan-error" role="alert" hidden></p>
+
+      <!-- ---------- Estado B: vista previa + botón analizar ---------- -->
+      <div class="preview" id="preview" hidden>
+        <div class="preview__frame" id="preview-frame">
+          <img id="preview-img" alt="Vista previa de la planta seleccionada" />
+
+          <!-- Overlay animado del escáner (línea láser + esquinas HUD) -->
+          <div class="scan-overlay" id="scan-overlay" aria-hidden="true">
+            <span class="scan-overlay__corner scan-overlay__corner--tl"></span>
+            <span class="scan-overlay__corner scan-overlay__corner--tr"></span>
+            <span class="scan-overlay__corner scan-overlay__corner--bl"></span>
+            <span class="scan-overlay__corner scan-overlay__corner--br"></span>
+            <span class="scan-overlay__laser"></span>
+            <span class="scan-overlay__label" id="scan-label">Analizando imagen…</span>
+          </div>
+        </div>
+
+        <div class="preview__meta">
+          <span class="chip" id="file-chip"></span>
+        </div>
+
+        <div class="preview__actions">
+          <button class="btn btn--primary btn--grow" type="button" id="analyze-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" />
+              <path d="M12 8.5 13.2 11l2.8.4-2 2 .5 2.8L12 14.9 9.5 16.2 10 13.4l-2-2 2.8-.4L12 8.5Z" />
+            </svg>
+            <span id="analyze-btn-label">Analizar planta</span>
+          </button>
+          <button class="btn btn--ghost" type="button" id="change-btn">Cambiar foto</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== 2. RESULTADO ===================== -->
+    <section class="card result" id="result" aria-label="Diagnóstico de la planta">
+      <!-- Placeholder inicial (se oculta cuando hay resultado) -->
+      <div class="result__placeholder" id="result-placeholder">
+        <span class="placeholder__icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" />
+            <path d="M8 16c0-4.2 2.6-6.8 7.4-7.4C15.4 13.4 12.8 16 8 16Z" />
+            <path d="M8 16c1.3-2.8 3.1-4.4 5.2-5.4" />
+          </svg>
+        </span>
+        <h2>Diagnóstico</h2>
+        <p>
+          Cuando analices una foto, aquí verás el estado de tu planta, posibles problemas
+          y un plan de cuidados paso a paso.
+        </p>
+      </div>
+
+      <!-- El resultado se genera dinámicamente con JavaScript -->
+      <div class="result__content" id="result-content" hidden></div>
+    </section>
+
+    <!-- ===================== 3. HISTORIAL ===================== -->
+    <section class="card history" id="history" aria-labelledby="history-title">
+      <div class="history__head">
+        <h2 class="history__title" id="history-title">Historial reciente</h2>
+        <button class="link-btn link-btn--danger" type="button" id="clear-history-btn" hidden>
+          Limpiar
+        </button>
+      </div>
+      <ul class="history-list" id="history-list"></ul>
+      <p class="history-empty" id="history-empty">
+        Aún no has escaneado ninguna planta. Tus últimos análisis se guardarán aquí,
+        en este dispositivo.
+      </p>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    PlantaScan MVP · Diagnóstico simulado de demostración
+  </footer>
+
+  <!-- Aviso flotante (toast) para mensajes breves -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="script.js"></script>
+</body>
+</html>
