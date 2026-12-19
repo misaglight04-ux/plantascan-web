@@ -28,6 +28,16 @@ const SCAN_STEPS = [
   "Buscando plagas…",
 ];
 
+/* Proxy seguro para el análisis real con Grok (xAI):
+   - endpoint: ""  → usa el diagnóstico simulado (mock).
+   - Cuando despliegues el Cloudflare Worker de la carpeta worker/, pega aquí
+     su URL, por ejemplo: "https://plantascan-proxy.TU-SUBDOMINIO.workers.dev/api/analyze"
+   - NUNCA escribas aquí una API key: este archivo es público. La key vive
+     como secreto cifrado (variable de entorno) dentro del Worker. */
+const API_CONFIG = {
+  endpoint: "",
+};
+
 /* ==========================================================================
    2. MÓDULO DE ANÁLISIS: analyzePlant(imageFile)
    ========================================================================== */
@@ -55,36 +65,57 @@ const SCAN_STEPS = [
  *   }
  *
  * ────────────────────────────────────────────────────────────────────────────
- * 🔌 CÓMO CONECTAR LA API REAL (en el futuro)
+ * 🔌 ARQUITECTURA SEGURA (frontend → proxy → Grok)
  * ────────────────────────────────────────────────────────────────────────────
- * Cuando tengas un backend propio, sustituye el bloque de simulación por:
+ * Este archivo es público (GitHub Pages), así que NUNCA debe contener una
+ * API key. El flujo con IA real es:
  *
- *   const formData = new FormData();
- *   formData.append("image", imageFile);            // campo "image"
+ *   Navegador ──POST "image"──▶ Cloudflare Worker (worker/worker.js)
+ *                                     │  guarda GROK_API_KEY como SECRETO
+ *                                     ▼
+ *                              API de Grok (xAI)
  *
- *   const response = await fetch("/api/analyze", {
- *     method: "POST",
- *     body: formData,
- *   });
+ * 1) Despliega el Worker de la carpeta worker/ y configura el secreto
+ *    GROK_API_KEY en Cloudflare (instrucciones en worker/worker.js).
+ * 2) Pega la URL del Worker en API_CONFIG.endpoint (al inicio del archivo).
+ * 3) Mientras endpoint esté vacío, la app usa el diagnóstico simulado (mock).
  *
- *   if (!response.ok) {
- *     throw new Error(`Error del servidor: ${response.status}`);
- *   }
- *
- *   return await response.json();                   // mismo JSON que el mock
- *
- * IMPORTANTE:
- *   - Nunca pongas claves de API en este archivo (el frontend es público).
- *     Las claves van en el backend, en variables de entorno (.env NO se sube).
- *   - La respuesta real debe respetar la misma estructura que devuelve
- *     buildMockDiagnosis() para que la interfaz siga funcionando igual.
+ * El Worker devuelve exactamente la misma estructura JSON que el mock.
  * ────────────────────────────────────────────────────────────────────────────
  */
 async function analyzePlant(imageFile) {
-  // ── BLOQUE DE SIMULACIÓN (mock) ──────────────────────────────────────────
-  // Quita este bloque cuando conectes la API real de arriba.
-  await wait(2800); // latencia simulada para mostrar la animación de escaneo
-  return buildMockDiagnosis(imageFile);
+  const endpoint = (API_CONFIG.endpoint || "").trim();
+
+  // ── Modo demo: sin proxy configurado → diagnóstico simulado ──────────────
+  if (!endpoint) {
+    await wait(2800); // latencia simulada para mostrar la animación de escaneo
+    return buildMockDiagnosis(imageFile);
+  }
+
+  // ── Modo real: envía la foto al proxy (/api/analyze) ─────────────────────
+  const formData = new FormData();
+  formData.append("image", imageFile);
+
+  // Espera mínima para que la animación de escaneo no parpadee
+  const [response] = await Promise.all([
+    fetch(endpoint, { method: "POST", body: formData }),
+    wait(1800),
+  ]);
+
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const errorBody = await response.json();
+      if (errorBody && errorBody.error) detail = `: ${errorBody.error}`;
+    } catch (err) {
+      // La respuesta de error no era JSON; se ignora
+    }
+    throw new Error(`Error del proxy (${response.status})${detail}`);
+  }
+
+  const result = await response.json();
+  result.isMock = false;
+  return result;
 }
 
 /* --------------------------------------------------------------------------
@@ -521,7 +552,13 @@ async function handleAnalyze() {
   } catch (error) {
     console.error("Error al analizar la imagen:", error);
     stopScanningUI();
-    showError("No se pudo analizar la imagen. Inténtalo de nuevo.");
+
+    // Si el proxy devolvió un mensaje claro, muéstralo; si no, mensaje genérico
+    const proxyMessage =
+      error && /^Error del proxy/.test(error.message)
+        ? error.message.replace(/^Error del proxy \(\d+\):?\s*/, "")
+        : "";
+    showError(proxyMessage || "No se pudo analizar la imagen. Inténtalo de nuevo.");
     showToast("Error al analizar la imagen");
   }
 }
@@ -575,6 +612,10 @@ function renderResult(result) {
   const statusLabel = result.statusLabel || STATUS_META[status].label;
   const species = result.species || { name: "Especie sin identificar", confidence: 0 };
   const confidence = Math.round((species.confidence || 0) * 100);
+
+  const disclaimer = result.isMock
+    ? "// resultado de demostración (mock) · aún sin IA real conectada"
+    : "// diagnóstico asistido por IA (Grok) · puede equivocarse; ante dudas consulta a un especialista";
 
   // Diagnóstico: hojas, hidratación, luz y plagas
   const checksHTML = CHECK_META.map(({ key, label, icon }) => {
@@ -648,9 +689,7 @@ function renderResult(result) {
       <h3 class="result__subtitle">Plan de cuidados</h3>
       <ol class="steps">${stepsHTML}</ol>
 
-      <p class="result__disclaimer">
-        // resultado de demostración (mock) · aún sin IA real conectada
-      </p>
+      <p class="result__disclaimer">${escapeHTML(disclaimer)}</p>
 
       <div class="result__actions">
         <button class="btn btn--primary" type="button" data-action="rescan">
